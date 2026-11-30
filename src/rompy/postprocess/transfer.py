@@ -328,21 +328,24 @@ class TransferPostprocessor:
                         continue
                     error = None
                     attempt = 0
-                    try:
-                        transfer = get_transfer(destination)
-                        if (
-                            self.config.restart_run_name is not None
-                            and transfer.exists(live_target)
-                        ):
-                            error = "native restart destination already exists"
-                    except Exception as exc:  # noqa: BLE001 - backend boundary
-                        error = _redact(exc, destinations, (live_target,))
-                    while error is None and attempt <= self.config.max_retries:
+                    native_restart = self.config.restart_run_name is not None
+                    transfer = None
+                    if native_restart:
+                        try:
+                            transfer = get_transfer(destination)
+                            if transfer.exists(live_target):
+                                error = "native restart destination already exists"
+                        except Exception as exc:  # noqa: BLE001 - backend boundary
+                            error = _redact(exc, destinations, (live_target,))
+                    retry_limit = 0 if native_restart else self.config.max_retries
+                    while attempt <= retry_limit and (error is None or not native_restart):
                         attempt += 1
                         try:
-                            # Credentials and signed query material are used
-                            # only on this live backend call.
-                            get_transfer(destination).put(source_path, live_target)
+                            # Generic registry lookup and backend construction
+                            # are retryable along with the upload itself.
+                            # Native destinations stay single-attempt.
+                            backend = transfer if native_restart else get_transfer(destination)
+                            backend.put(source_path, live_target)
                             error = None
                             break
                         except Exception as exc:  # noqa: BLE001 - backend boundary
@@ -394,6 +397,11 @@ class TransferPostprocessor:
                                 )
                             for skipped_source in sources[source_index + 1:]:
                                 skipped_name = self.target_naming(skipped_source)
+                                if self.config.restart_run_name is not None:
+                                    timestamp = self.config.restart_time.strftime("%Y%m%dT%H%M%SZ")
+                                    skipped_name = (
+                                        f"{self.config.restart_run_name}/{timestamp}/{skipped_name}"
+                                    )
                                 skipped_checksum = compute_source_checksum(
                                     skipped_source, context.output_dir or context.staging_dir
                                 )

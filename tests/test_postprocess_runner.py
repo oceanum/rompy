@@ -184,6 +184,37 @@ def test_transfer_redacts_credentials_and_reuses_success(monkeypatch, tmp_path):
     assert all("secret" not in str(item) for item in calls)
 
 
+def test_generic_transfer_retries_registry_constructor_failure(monkeypatch, tmp_path):
+    import rompy.postprocess.transfer as transfer_module
+
+    attempts = []
+    lookups = []
+
+    class Destination:
+        def put(self, source, target):
+            attempts.append(target)
+
+    def get_transfer(_):
+        lookups.append(True)
+        if len(lookups) == 1:
+            raise RuntimeError("temporary registry failure")
+        return Destination()
+
+    monkeypatch.setattr(transfer_module, "get_transfer", get_transfer)
+    result = TransferPostprocessor(
+        TransferPostprocessorConfig(
+            destinations=["s3://bucket/archive"],
+            artifact_types=[ArtifactType.TEXT],
+            max_retries=1,
+        )
+    ).process(PostprocessContext.from_run_result(_run(tmp_path), staging_dir=tmp_path))
+
+    assert result.success
+    assert attempts == ["s3://bucket/archive/result.txt"]
+    assert len(lookups) == 2
+    assert result.metadata["transfer"]["pairs"][0]["attempts"] == 2
+
+
 def test_signed_url_is_live_only_and_fragments_are_not_evidence(monkeypatch, tmp_path):
     import rompy.postprocess.transfer as transfer_module
 
@@ -437,6 +468,9 @@ def test_native_restart_transfer_fails_fast_by_default_and_with_continue(
     assert all("/second/" not in target for _, target in calls)
     pairs = result.metadata["transfer"]["pairs"]
     assert [pair["status"] for pair in pairs] == ["failed", "unattempted"]
+    assert pairs[1]["destination"] == (
+        "oceanum://reserved-campaign/second/native-run/20230101T120000Z/result.txt"
+    )
 
 
 def test_native_restart_transfer_rejects_mismatched_run_name_and_non_utc_time(tmp_path):
