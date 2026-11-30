@@ -142,6 +142,9 @@ class TransferPostprocessorConfig(BasePostprocessorConfig):
         if (self.restart_run_name is None) != (self.restart_time is None):
             raise ValueError("restart_run_name and restart_time must be configured together")
         if self.restart_run_name is not None:
+            # Native restart paths are immutable. A partial fan-out must stop
+            # immediately rather than attempting later destinations.
+            object.__setattr__(self, "failure_policy", PostprocessFailurePolicy.FAIL_FAST)
             if (
                 not self.restart_run_name
                 or Path(self.restart_run_name).name != self.restart_run_name

@@ -392,6 +392,53 @@ def test_native_restart_transfer_rejects_existing_artifact_path(tmp_path, monkey
     assert attempted == []
 
 
+@pytest.mark.parametrize("failure", ["exists", "upload"])
+def test_native_restart_transfer_fails_fast_by_default_and_with_continue(
+    tmp_path, monkeypatch, failure
+):
+    import rompy.postprocess.transfer as transfer_module
+
+    run = _run(tmp_path)
+    run.run_id = "native-run"
+    calls = []
+
+    class Destination:
+        def __init__(self, destination):
+            self.destination = destination
+
+        def exists(self, target):
+            calls.append(("exists", target))
+            return failure == "exists" and self.destination.endswith("first")
+
+        def put(self, source, target):
+            calls.append(("put", target))
+            if failure == "upload" and self.destination.endswith("first"):
+                raise RuntimeError("upload failed")
+
+    monkeypatch.setattr(transfer_module, "get_transfer", Destination)
+    config = TransferPostprocessorConfig(
+        destinations=[
+            "oceanum://reserved-campaign/first",
+            "oceanum://reserved-campaign/second",
+        ],
+        artifact_types=[ArtifactType.TEXT],
+        restart_run_name=run.run_id,
+        restart_time=datetime(2023, 1, 1, 12, tzinfo=timezone.utc),
+        failure_policy=PostprocessFailurePolicy.CONTINUE,
+    )
+    assert config.failure_policy == PostprocessFailurePolicy.FAIL_FAST
+
+    result = TransferPostprocessor(config).process(
+        PostprocessContext.from_run_result(run, staging_dir=tmp_path)
+    )
+
+    assert isinstance(result, PostprocessFailure)
+    assert result.success is False
+    assert all("/second/" not in target for _, target in calls)
+    pairs = result.metadata["transfer"]["pairs"]
+    assert [pair["status"] for pair in pairs] == ["failed", "unattempted"]
+
+
 def test_native_restart_transfer_rejects_mismatched_run_name_and_non_utc_time(tmp_path):
     with pytest.raises(ValueError, match="timezone-aware UTC"):
         TransferPostprocessorConfig(
